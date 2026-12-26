@@ -1,0 +1,5 @@
+-r requirements.txt
+
+# Retain the currently deployed GraXpert CLI and use CPU inference.
+graxpert[cpuonly]==3.2.0a3
+onnxruntime==1.32.0

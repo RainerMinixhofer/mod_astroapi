@@ -20,9 +20,11 @@ not redistribute Phoca itself. Verify this directory exists:
 /var/www/joomla/administrator/components/com_phocagallery
 ```
 
-The installer adds the required Ubuntu packages:
+Provision standard CPython 3.14 with venv and pip before running the installer.
+It checks the interpreter before making installation changes.
 
-- Python 3, venv and pip
+The installer adds the remaining required Ubuntu packages:
+
 - PHP CLI/CURL/GD/MySQL extensions
 - MariaDB client
 - zip/unzip and rsync
@@ -32,7 +34,7 @@ The installer adds the required Ubuntu packages:
 From this module repository:
 
 ```bash
-sudo env \
+sudo -A env \
   SERVICE_USER="$USER" \
   ASTROAPI_DB_PASSWORD='choose-a-long-password' \
   ./install/install.sh \
@@ -46,6 +48,7 @@ Optional environment variables:
 
 ```text
 WEB_GROUP
+PYTHON_BIN
 ASTROAPI_INBOX
 ASTROAPI_DB_NAME
 ASTROAPI_DB_USER
@@ -57,6 +60,10 @@ ASTROAPI_PHOCA_SYNC_SECRET
 ```
 
 Use `--skip-apt` on a pre-provisioned server.
+`PYTHON_BIN` defaults to `python3.14`; other Python versions are rejected.
+An existing older virtual environment is also rejected before installation.
+For an existing deployment, follow the migration procedure in
+[BACKEND_SETUP.md](../BACKEND_SETUP.md#python-314-migration) instead.
 
 ## 3. What the installer does
 
@@ -65,13 +72,15 @@ Use `--skip-apt` on a pre-provisioned server.
 - installs/updates `mod_astroapi`
 - installs/enables `plg_system_astroapi_phoca_sync`
 - creates `/var/www/joomla/modules/mod_astroapi/venv`
+- installs the validated API and CPU GraXpert dependency lock
 - writes restricted environment files under `/etc/astroapi/`
 - installs `astroapi.service`
+- installs and enables `astroapi-processing.service` with CPU GraXpert
 - installs and enables `astroimport-watchdog.service`
 - disables the obsolete `astroimport.timer`
 - applies the Phoca category tree
 - creates the mirrored AstroInbox category directories
-- starts the backend and watchdog
+- starts the backend, watchdog and processing worker
 
 ## 4. Joomla configuration
 
@@ -85,6 +94,11 @@ In Joomla:
    `Astronomy Observations`.
 6. Point it to the top-level Phoca categories.
 7. Enable Phoca tag display with category-by-tag/search links.
+
+For a flat All Observations view, use a Phoca Gallery menu route with
+`astroapi_flat=1`. The current frontend uses menu ID 290 for this view and 275
+for Astronomy Observations; deployments with different menu IDs must adapt the
+corresponding links.
 
 ## 5. Category covers
 
@@ -132,14 +146,22 @@ curl -sS http://127.0.0.1:8010/
 curl -sS http://127.0.0.1:8010/import-status
 systemctl status astroapi.service
 systemctl status astroimport-watchdog.service
+systemctl status astroapi-processing.service
 journalctl -u astroimport-watchdog.service -n 100
+PYTHONPATH=backend venv/bin/python -m unittest discover -s backend/tests -v
 ```
 
-Expected empty-state status:
+The `/import-status` response contains a nested watcher state. In an idle Inbox,
+its `watcher` member includes:
 
 ```json
 {"phase":"idle","files":0}
 ```
+
+Open an observation's direct detail view to generate a PNG preview and optionally
+enable AI processing. Verify that progress, completion, and hold-original
+comparison work before using generated files as main images. See
+[processing behavior and limitations](../BACKEND_SETUP.md#image-processing).
 
 ## 8. Files and secrets
 

@@ -53,6 +53,9 @@ final class AstroapiPhocaSync extends CMSPlugin implements SubscriberInterface
                 'homeUrl' => Uri::root(true) . '/',
                 'homeLabel' => 'Back to Intranet',
                 'statusUrl' => Uri::root(true) . '/index.php?astroapi_status=1&option=com_phocagallery',
+                'processingStatusUrl' => Uri::root(true) . '/index.php?astroapi_processing_status=1&option=com_phocagallery',
+                'processingStartUrl' => Uri::root(true) . '/index.php?astroapi_processing_start=1&option=com_phocagallery',
+                'flatUrl' => Uri::root(true) . '/index.php?astroapi_flat_json=1&option=com_phocagallery',
             ]
         );
         $application->getDocument()->addStyleSheet(
@@ -180,6 +183,61 @@ final class AstroapiPhocaSync extends CMSPlugin implements SubscriberInterface
             return;
         }
 
+        if ($input->getInt('astroapi_processing_status') === 1) {
+            $observationId = $input->getInt('observation_id');
+            try {
+                $response = HttpFactory::getHttp()->get(
+                    'http://127.0.0.1:8010/processing/' . $observationId,
+                    [],
+                    20
+                );
+                $application->setHeader('Content-Type', 'application/json; charset=utf-8', true);
+                $application->setHeader('Cache-Control', 'no-store', true);
+                echo $response->body;
+                $application->close((int) $response->code);
+            } catch (\Throwable $exception) {
+                $application->setHeader('Content-Type', 'application/json; charset=utf-8', true);
+                echo json_encode(['active' => false, 'job' => null, 'error' => $exception->getMessage()], JSON_UNESCAPED_SLASHES);
+                $application->close(503);
+            }
+        }
+
+        if ($input->getInt('astroapi_processing_start') === 1) {
+            if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? '')) !== 'POST' || !Session::checkToken('post')) {
+                $application->setHeader('Content-Type', 'application/json; charset=utf-8', true);
+                echo json_encode(['success' => false, 'message' => 'Invalid request token.'], JSON_UNESCAPED_SLASHES);
+                $application->close(403);
+            }
+
+            $observationId = $input->getInt('observation_id');
+            $settings = [
+                'background_extraction' => $input->getInt('background_extraction', 0) === 1,
+                'denoise' => $input->getInt('denoise', 0) === 1,
+            ];
+
+            try {
+                $response = HttpFactory::getHttp()->post(
+                    'http://127.0.0.1:8010/processing/' . $observationId . '/start',
+                    json_encode($settings, JSON_THROW_ON_ERROR),
+                    ['Content-Type' => 'application/json'],
+                    20
+                );
+                $application->setHeader('Content-Type', 'application/json; charset=utf-8', true);
+                $application->setHeader('Cache-Control', 'no-store', true);
+                echo $response->body;
+                $application->close((int) $response->code);
+            } catch (\Throwable $exception) {
+                $application->setHeader('Content-Type', 'application/json; charset=utf-8', true);
+                echo json_encode(['success' => false, 'message' => $exception->getMessage()], JSON_UNESCAPED_SLASHES);
+                $application->close(503);
+            }
+        }
+
+        if ($input->getInt('astroapi_flat_json') === 1) {
+            $this->handleFlatGalleryRequest($application);
+            return;
+        }
+
         if ($application->getInput()->getInt('astroapi_status') === 1) {
             try {
                 $status = $this->getJson('/import-status');
@@ -218,6 +276,91 @@ final class AstroapiPhocaSync extends CMSPlugin implements SubscriberInterface
             echo json_encode($status, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
             $application->close($statusCode);
         }
+    }
+
+    private function handleFlatGalleryRequest(object $application): void
+    {
+        $input = $application->getInput();
+        $limit = min(100, max(1, $input->getInt('limit', 20)));
+        $limitStart = max(0, $input->getInt('limitstart', 0));
+        $ordering = $input->getCmd('ordering', 'ordering_asc');
+
+        $database = $this->getDatabase();
+        $wherePublished = $database->quoteName('published') . ' = 1'
+            . ' AND ' . $database->quoteName('approved') . ' = 1'
+            . ' AND ' . $database->quoteName('alias') . ' LIKE ' . $database->quote('astroapi-%');
+
+        $countQuery = $database->createQuery()
+            ->select('COUNT(*)')
+            ->from($database->quoteName('#__phocagallery'))
+            ->where($wherePublished);
+        $database->setQuery($countQuery);
+        $total = (int) $database->loadResult();
+
+        $orderColumn = match ($ordering) {
+            'title_desc' => [$database->quoteName('title'), 'DESC'],
+            'title_asc' => [$database->quoteName('title'), 'ASC'],
+            'date_desc' => [$database->quoteName('date'), 'DESC'],
+            'date_asc' => [$database->quoteName('date'), 'ASC'],
+            'ordering_desc' => [$database->quoteName('ordering'), 'DESC'],
+            'id_desc' => [$database->quoteName('id'), 'DESC'],
+            'id_asc' => [$database->quoteName('id'), 'ASC'],
+            default => [$database->quoteName('ordering'), 'ASC'],
+        };
+
+        $query = $database->createQuery()
+            ->select([
+                $database->quoteName('id'),
+                $database->quoteName('title'),
+                $database->quoteName('alias'),
+                $database->quoteName('filename'),
+                $database->quoteName('ordering'),
+                $database->quoteName('date'),
+                $database->quoteName('catid'),
+            ])
+            ->from($database->quoteName('#__phocagallery'))
+            ->where($wherePublished)
+            ->order($orderColumn[0] . ' ' . $orderColumn[1])
+            ->order($database->quoteName('id') . ' ASC');
+        $database->setQuery($query, $limitStart, $limit);
+        $rows = $database->loadObjectList();
+
+        $items = [];
+        $flatIndex = 0;
+        foreach ($rows as $row) {
+            $itemId = $input->getInt('Itemid', 290);
+            $alias = trim((string) $row->alias);
+            $idSlug = $alias !== '' ? (int) $row->id . ':' . $alias : (string) $row->id;
+            $filename = ltrim((string) $row->filename, '/');
+            $encodedFilename = implode('/', array_map('rawurlencode', explode('/', $filename)));
+            $items[] = [
+                'id' => (int) $row->id,
+                'title' => (string) $row->title,
+                'ordering' => (int) $row->ordering,
+                'date' => (string) $row->date,
+                'imageUrl' => Uri::root(true) . '/images/phocagallery/' . $encodedFilename,
+                'detailUrl' => Uri::root(true) . '/index.php?option=com_phocagallery&view=detail&id='
+                    . rawurlencode($idSlug) . '&Itemid=' . $itemId . '&tmpl=component'
+                    . '&astroapi_flat_detail=1&ordering=' . rawurlencode($ordering)
+                    . '&limit=' . $limit . '&limitstart=' . $limitStart
+                    . '&flat_index=' . ($limitStart + $flatIndex),
+            ];
+            $flatIndex++;
+        }
+
+        $application->setHeader('Content-Type', 'application/json; charset=utf-8', true);
+        $application->setHeader('Cache-Control', 'no-store', true);
+        echo json_encode(
+            [
+                'success' => true,
+                'items' => $items,
+                'total' => $total,
+                'limit' => $limit,
+                'limitstart' => $limitStart,
+            ],
+            JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+        );
+        $application->close(200);
 
         $requested = $application !== null
             && $application->getInput()->getInt('sync_astro') === 1;
@@ -401,12 +544,31 @@ final class AstroapiPhocaSync extends CMSPlugin implements SubscriberInterface
             $filename = $existingId > 0
                 ? $this->imageFilename($existingId)
                 : $this->downloadStack($observation);
-            $archivedLinks = ($includeUploaded && $existingId > 0)
-                ? []
-                : $this->archiveObservationFiles(
+            if ($includeUploaded && $existingId > 0) {
+                $archivedLinks = [];
+                $archiveBase = JPATH_ROOT . '/images/phocagallery/';
+                foreach ($observation['files'] ?? [] as $file) {
+                    if (!is_array($file)) {
+                        continue;
+                    }
+                    if (strtoupper(trim((string) ($file['file_type'] ?? ''))) !== 'AI') {
+                        continue;
+                    }
+                    $absolute = (string) ($file['file_path'] ?? '');
+                    if ($absolute === '' || !str_starts_with($absolute, $archiveBase)) {
+                        continue;
+                    }
+                    $relative = substr($absolute, strlen($archiveBase));
+                    if ($relative !== '' && is_file(JPATH_ROOT . '/images/phocagallery/' . $relative)) {
+                        $archivedLinks[(int) ($file['id'] ?? 0)] = $relative;
+                    }
+                }
+            } else {
+                $archivedLinks = $this->archiveObservationFiles(
                     $observation,
                     !$includeUploaded
                 );
+            }
             $observation['media_links'] = $archivedLinks
                 + $this->existingMediaLinks($existingId);
             $observation['video_relative'] = $this->selectVideoRelative(
@@ -540,6 +702,33 @@ final class AstroapiPhocaSync extends CMSPlugin implements SubscriberInterface
                 'category' => $manualCategory,
                 'tags' => array_values(array_unique($tags)),
             ];
+        }
+
+        $knownTargetCategories = [
+            '/^(?:ic\s*410)$/i' => [
+                'category' => ['Deep Sky Objects', 'Nebulae', 'Emission Nebulae'],
+                'tags' => ['Deep_Sky', 'Nebula'],
+            ],
+            '/^(?:sh\s*-?\s*2\s*-?\s*273|cone\s*nebula)$/i' => [
+                'category' => ['Deep Sky Objects', 'Nebulae', 'Emission Nebulae'],
+                'tags' => ['Deep_Sky', 'Nebula'],
+            ],
+            '/^(?:ic\s*2118)$/i' => [
+                'category' => ['Deep Sky Objects', 'Nebulae', 'Reflection Nebulae'],
+                'tags' => ['Deep_Sky', 'Nebula'],
+            ],
+            '/^(?:ngc\s*891)$/i' => [
+                'category' => ['Deep Sky Objects', 'Galaxies', 'Spiral Galaxies'],
+                'tags' => ['Deep_Sky', 'Galaxy'],
+            ],
+        ];
+        foreach ($knownTargetCategories as $pattern => $known) {
+            if (preg_match($pattern, trim($target)) === 1) {
+                return [
+                    'category' => $known['category'],
+                    'tags' => array_values(array_unique([...$tags, ...$known['tags']])),
+                ];
+            }
         }
 
         if (str_contains($source, 'stav') || str_contains($observationText, 'stav colleague')) {
@@ -1685,6 +1874,14 @@ final class AstroapiPhocaSync extends CMSPlugin implements SubscriberInterface
                 }
             }
             $hasMultipleMainImageOptions = $mainCandidateCount > 1;
+            $hasStackSource = false;
+            foreach ($files as $file) {
+                $fileType = strtoupper(trim((string) ($file['file_type'] ?? '')));
+                if (in_array($fileType, ['STACK', 'FITS', 'FIT', 'TIFF', 'TIF'], true)) {
+                    $hasStackSource = true;
+                    break;
+                }
+            }
 
             $details[] = '<p><strong>Files (' . count($files) . ')</strong></p><ul class="astro-observation-files">';
             foreach ($files as $file) {
@@ -1702,10 +1899,12 @@ final class AstroapiPhocaSync extends CMSPlugin implements SubscriberInterface
                     ':</strong> ' .
                     (is_string($relative) && $relative !== ''
                         ? '<a href="' . htmlspecialchars(
-                            Uri::root(true) . '/images/phocagallery/' . ltrim($relative, '/'),
+                            '/images/phocagallery/' . ltrim($relative, '/'),
                             ENT_QUOTES | ENT_SUBSTITUTE,
                             'UTF-8'
-                        ) . '" download="' .
+                        ) . '" data-astro-image-role="' .
+                            ($fileTypeUpper === 'AI' ? 'updated' : ($fileTypeUpper === 'STACK' ? 'original' : 'file')) .
+                            '" download="' .
                             htmlspecialchars($name, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') .
                             '">' . htmlspecialchars(
                                 $name,
@@ -1741,6 +1940,14 @@ final class AstroapiPhocaSync extends CMSPlugin implements SubscriberInterface
                     '</li>';
             }
             $details[] = '</ul>';
+            if ($hasStackSource) {
+                $details[] = '<div class="astro-processing-controls" data-observation-id="' .
+                    (int) ($observation['id'] ?? 0) .
+                    '"><label><input type="checkbox" class="astro-processing-background"> Subtle AI gradient removal (10%)</label>' .
+                    '<label><input type="checkbox" class="astro-processing-denoise"> AI denoising (CPU-only, slower)</label>' .
+                    '<button type="button" class="astro-process-button">Generate improved image</button>' .
+                    '<span class="astro-process-status" aria-live="polite"></span></div>';
+            }
         }
 
         $video = trim((string) ($observation['video_relative'] ?? ''));

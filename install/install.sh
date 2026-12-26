@@ -16,6 +16,7 @@ DB_PORT="${ASTROAPI_DB_PORT:-3306}"
 API_PORT="${ASTROAPI_PORT:-8010}"
 PHOCA_SYNC_SECRET="${ASTROAPI_PHOCA_SYNC_SECRET:-}"
 SKIP_APT=0
+PYTHON_BIN="${PYTHON_BIN:-python3.14}"
 
 usage() {
     cat <<'EOF'
@@ -24,6 +25,7 @@ Usage:
 
 Environment overrides:
   SERVICE_USER                 Unix account running AstroAPI
+  PYTHON_BIN                   Python 3.14 interpreter, default python3.14
   WEB_GROUP                    Joomla web group, default www-data
   ASTROAPI_INBOX               Inbox path, default /srv/astrodata/inbox
   ASTROAPI_DB_NAME             Database name, default astrophotos
@@ -58,6 +60,8 @@ while (($#)); do
     esac
 done
 
+MODULE_DIR="$JOOMLA_ROOT/modules/mod_astroapi"
+
 if [[ $EUID -ne 0 ]]; then
     echo "Run this installer as root." >&2
     exit 1
@@ -70,6 +74,14 @@ fi
 
 if [[ ! -d "$JOOMLA_ROOT/administrator/components/com_phocagallery" ]]; then
     echo "Phoca Gallery is not installed. Install Phoca Gallery first, then rerun." >&2
+    exit 1
+fi
+
+command -v "$PYTHON_BIN" >/dev/null
+"$PYTHON_BIN" -c 'import sys; assert sys.version_info[:2] == (3, 14), "Python 3.14 is required"'
+if [[ -x "$MODULE_DIR/venv/bin/python" ]] && \
+    ! "$MODULE_DIR/venv/bin/python" -c 'import sys; raise SystemExit(sys.version_info[:2] != (3, 14))'; then
+    echo "Existing venv is not Python 3.14. Follow the migration instructions; do not overwrite it." >&2
     exit 1
 fi
 
@@ -111,11 +123,9 @@ if [[ $SKIP_APT -eq 0 ]]; then
 fi
 
 command -v php >/dev/null
-command -v python3 >/dev/null
 command -v mysql >/dev/null
 command -v zip >/dev/null || apt-get install -y zip
 
-MODULE_DIR="$JOOMLA_ROOT/modules/mod_astroapi"
 ENV_DIR="/etc/astroapi"
 ENV_FILE="$ENV_DIR/astroapi.env"
 SYNC_ENV_FILE="$ENV_DIR/phoca-sync.env"
@@ -164,16 +174,17 @@ php "$JOOMLA_ROOT/cli/joomla.php" extension:install --path="$tmpdir/plg_system_a
 rsync -a "$PAYLOAD_DIR/module/categories.md" "$MODULE_DIR/categories.md" 2>/dev/null || true
 install -d -m 2775 -o "$WEB_GROUP" -g "$WEB_GROUP" "$MODULE_DIR"
 chown -R "$SERVICE_USER":"$WEB_GROUP" "$MODULE_DIR"
-find "$MODULE_DIR" -type d -exec chmod 2775 {} +
-find "$MODULE_DIR" -type f -exec chmod 0664 {} +
+find "$MODULE_DIR" \( -path "$MODULE_DIR/venv" -o -path "$MODULE_DIR/venv314" \) -prune -o -type d -exec chmod 2775 {} +
+find "$MODULE_DIR" \( -path "$MODULE_DIR/venv" -o -path "$MODULE_DIR/venv314" \) -prune -o -type f -exec chmod 0664 {} +
 chmod 0755 "$MODULE_DIR/tools/update_category_thumbnails.sh"
 
 if [[ ! -x "$MODULE_DIR/venv/bin/python" ]]; then
-    sudo -u "$SERVICE_USER" python3 -m venv "$MODULE_DIR/venv"
+    sudo -u "$SERVICE_USER" "$PYTHON_BIN" -m venv "$MODULE_DIR/venv"
 fi
 sudo -u "$SERVICE_USER" "$MODULE_DIR/venv/bin/pip" install --upgrade pip
 sudo -u "$SERVICE_USER" "$MODULE_DIR/venv/bin/pip" install \
-    -r "$MODULE_DIR/backend/requirements.txt"
+    -r "$MODULE_DIR/backend/requirements-python314.lock"
+sudo -u "$SERVICE_USER" "$MODULE_DIR/venv/bin/python" -m pip check
 
 export ASTRO_SYNC_SECRET="$PHOCA_SYNC_SECRET"
 export ASTRO_API_URL="http://127.0.0.1:$API_PORT"
@@ -206,11 +217,13 @@ render_unit() {
 render_unit "$SCRIPT_DIR/systemd/astroapi.service.template" /etc/systemd/system/astroapi.service
 render_unit "$SCRIPT_DIR/systemd/astroimport-watchdog.service.template" \
     /etc/systemd/system/astroimport-watchdog.service
+render_unit "$SCRIPT_DIR/systemd/astroapi-processing.service.template" \
+    /etc/systemd/system/astroapi-processing.service
 
 systemctl daemon-reload
 systemctl disable astroimport.timer 2>/dev/null || true
 systemctl stop astroimport.timer 2>/dev/null || true
-systemctl enable --now astroapi.service astroimport-watchdog.service
+systemctl enable --now astroapi.service astroimport-watchdog.service astroapi-processing.service
 
 sudo -u "$SERVICE_USER" env \
     ASTROAPI_JOOMLA_ROOT="$JOOMLA_ROOT" \

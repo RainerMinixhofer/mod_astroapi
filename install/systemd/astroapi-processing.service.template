@@ -1,0 +1,17 @@
+[Unit]
+Description=AstroAPI processing worker
+After=network.target mysql.service mariadb.service astroapi.service
+Requires=astroapi.service
+
+[Service]
+Type=simple
+User=__SERVICE_USER__
+Group=__WEB_GROUP__
+WorkingDirectory=__JOOMLA_ROOT__/modules/mod_astroapi/backend
+ExecStart=__JOOMLA_ROOT__/modules/mod_astroapi/venv/bin/python processing_worker.py
+EnvironmentFile=__ENV_FILE__
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

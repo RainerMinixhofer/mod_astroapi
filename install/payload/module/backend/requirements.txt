@@ -1,32 +1,34 @@
 # FastAPI and web
-fastapi==0.109.0
-uvicorn[standard]==0.27.0
-python-multipart==0.0.6
+fastapi==0.163.2
+uvicorn[standard]==0.54.0
+python-multipart==0.0.37
 
 # Database
-sqlalchemy==2.0.25
-alembic==1.13.1
+sqlalchemy==2.1.9
+alembic==1.20.1
+PyMySQL==1.2.4
 
 # Data validation
-pydantic==2.5.3
-pydantic-settings==2.1.0
+pydantic==2.14.3
+pydantic-settings==2.16.4
 
 # Astronomy
-astropy==6.0.0
+astropy==8.0.2
+numpy==2.5.5
 astroplan==0.10.1
-jplephem==2.22
+jplephem==2.24
 telescopius-api==1.0.0
 
 # HTTP client
-httpx==0.26.0
+httpx==0.29.0
 
 # Image processing
-Pillow>=10.0.0
+Pillow==13.0.0
 
 # Utilities
-python-dotenv==1.0.0
+python-dotenv==1.2.5
 
 # SSL certificate generation
-cryptography>=42.0.0
+cryptography==50.0.2
 
-pyinstaller
+pyinstaller==6.22.3

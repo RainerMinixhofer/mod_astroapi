@@ -1,4 +1,5 @@
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,8 +12,15 @@ except ImportError:
 MODULE_ROOT = Path(__file__).resolve().parent.parent
 
 
+def path_is_file(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 def load_environment_file(path: Path) -> None:
-    if not path.is_file():
+    if not path_is_file(path):
         return
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import urllib.parse
 import urllib.request
+from config import path_is_file
 
 
 INBOX = Path(os.environ.get("ASTROAPI_INBOX", "/srv/astrodata/inbox"))
@@ -43,7 +44,7 @@ def snapshot() -> dict[Path, tuple[int, int]]:
             path = Path(directory, filename)
             try:
                 if (
-                    path.is_file()
+                    path_is_file(path)
                     and not path.is_symlink()
                 ):
                     stat = path.stat()

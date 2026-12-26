@@ -64,6 +64,379 @@
     tokenInput.value = '1';
   };
 
+  const captionImageUrls = () => {
+    const original = document.querySelector('[data-astro-image-role="original"]')?.getAttribute('href') || null;
+    const updatedLinks = Array.from(document.querySelectorAll('[data-astro-image-role="updated"]'))
+      .map((link) => link.getAttribute('href'))
+      .filter((url) => typeof url === 'string');
+    const imageUpdatedLinks = updatedLinks.filter((url) =>
+      /\.(?:jpg|jpeg|png|webp|avif)$/i.test(url)
+    );
+    const updated = imageUpdatedLinks.at(-1) || updatedLinks.at(-1) || null;
+    return { original, updated };
+  };
+
+  const setDisplayedImageUrl = (url) => {
+    if (!url) {
+      return;
+    }
+    document.querySelectorAll('.pswp__img, .pg-detail-image img, img.pg-detail-image').forEach((image) => {
+      if (image instanceof HTMLImageElement) {
+        image.src = url;
+        image.removeAttribute('srcset');
+      }
+    });
+  };
+
+  const installCompareControl = () => {
+    const { original, updated } = captionImageUrls();
+    if (!original || !updated) {
+      return;
+    }
+
+    const createCompareButton = (container, overlayLabel) => {
+      if (container.querySelector('.astro-compare-button')) {
+        return;
+      }
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = overlayLabel ? 'astro-compare-button' : 'pswp__button pswp__button--astro-compare';
+      button.textContent = 'Hold: Original';
+      button.title = 'Hold to see original; release to see improved';
+      button.setAttribute('aria-label', button.title);
+      button.style.touchAction = 'none';
+
+      const showOriginal = (event) => {
+        event.preventDefault?.();
+        event.stopPropagation();
+        setDisplayedImageUrl(original);
+        button.classList.add('is-pressed');
+      };
+      const showUpdated = (event) => {
+        event?.preventDefault?.();
+        event?.stopPropagation();
+        setDisplayedImageUrl(updated);
+        button.classList.remove('is-pressed');
+      };
+      button.addEventListener('pointerdown', showOriginal);
+      button.addEventListener('pointerup', showUpdated);
+      button.addEventListener('pointercancel', showUpdated);
+      button.addEventListener('pointerleave', showUpdated);
+      container.appendChild(button);
+    };
+
+    document.querySelectorAll('.astro-processing-controls').forEach((controls) => {
+      createCompareButton(controls, true);
+    });
+
+    const topBar = document.querySelector('.pswp__top-bar');
+    if (!topBar) {
+      return;
+    }
+    createCompareButton(topBar, false);
+    setDisplayedImageUrl(updated);
+  };
+
+  const pollProcessingJob = async (observationId, statusElement, button) => {
+    if (!options.processingStatusUrl) {
+      statusElement.textContent = 'Processing API unavailable';
+      button.disabled = false;
+      return;
+    }
+
+    const url = new URL(options.processingStatusUrl, window.location.origin);
+    url.searchParams.set('observation_id', String(observationId));
+
+    for (let attempt = 0; attempt < 720; attempt++) {
+      try {
+        const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+        const result = await response.json();
+        const job = result.job;
+        if (!result.active && job?.status === 'completed') {
+          statusElement.textContent = 'Improved image ready';
+          button.textContent = 'Generate another improved image';
+          button.disabled = false;
+          window.setTimeout(() => window.location.reload(), 750);
+          return;
+        }
+        if (!result.active && job?.status === 'failed') {
+          throw new Error(job.error_text || 'Processing failed');
+        }
+        if (job) {
+          if (job.status === 'queued') {
+            const ahead = Number(result.queue_position || 0);
+            statusElement.textContent = ahead > 0
+              ? `Queued — ${ahead} job${ahead === 1 ? '' : 's'} ahead`
+              : 'Queued — waiting for worker';
+          } else if (job.status === 'running') {
+            let elapsed = '';
+            const seconds = Math.max(0, Number(result.elapsed_seconds || 0));
+            const hours = Math.floor(seconds / 3600);
+            const minutes = Math.floor((seconds % 3600) / 60);
+            const remaining = seconds % 60;
+            elapsed = hours > 0
+              ? ` — ${hours}h ${minutes}m ${remaining}s`
+              : minutes > 0
+                ? ` — ${minutes}m ${remaining}s`
+                : ` — ${remaining}s`;
+            if (job.stage === 'AI denoising') {
+              statusElement.textContent = result.active_process
+                ? `AI denoising is running${elapsed}`
+                : `AI denoising is preparing${elapsed}`;
+            } else {
+              statusElement.textContent = `${job.stage || 'Processing'} (${job.progress || 0}%)${elapsed}`;
+            }
+          }
+        }
+      } catch (error) {
+        statusElement.textContent = error.message;
+        button.disabled = false;
+        return;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 5000));
+    }
+
+    statusElement.textContent = 'Processing is still running';
+    button.disabled = false;
+  };
+
+  const restoreProcessingStatus = async (observationId, statusElement, button) => {
+    if (!options.processingStatusUrl) {
+      return;
+    }
+
+    const url = new URL(options.processingStatusUrl, window.location.origin);
+    url.searchParams.set('observation_id', String(observationId));
+
+    try {
+      const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+      const result = await response.json();
+      const job = result.job;
+      if (result.active && job) {
+        button.disabled = true;
+        button.textContent = 'Processing...';
+        if (job.status === 'queued') {
+          const ahead = Number(result.queue_position || 0);
+          statusElement.textContent = ahead > 0
+            ? `Queued — ${ahead} job${ahead === 1 ? '' : 's'} ahead`
+            : 'Queued — waiting for worker';
+        } else {
+          const elapsedSeconds = Math.max(0, Number(result.elapsed_seconds || 0));
+          const minutes = Math.floor(elapsedSeconds / 60);
+          const remaining = elapsedSeconds % 60;
+          statusElement.textContent = `${job.stage || 'Processing'} (${job.progress || 0}%) — ${minutes}m ${remaining}s`;
+        }
+        pollProcessingJob(observationId, statusElement, button);
+      }
+    } catch {
+      // Leave the controls usable if status restoration fails.
+    }
+  };
+
+  const installProcessingControls = () => {
+    const detailImage = document.querySelector('img.pg-detail-image');
+    const explicitDetailView =
+      new URL(window.location.href).searchParams.get('view') === 'detail';
+    if (!detailImage && !explicitDetailView) {
+      return;
+    }
+
+    document.querySelectorAll('.astro-processing-controls').forEach((controls) => {
+      if (!(controls instanceof HTMLElement) || controls.dataset.astroBound === '1') {
+        return;
+      }
+      controls.dataset.astroBound = '1';
+
+      const button = controls.querySelector('.astro-process-button');
+      const statusElement = controls.querySelector('.astro-process-status');
+      if (!(button instanceof HTMLButtonElement) || !(statusElement instanceof HTMLElement)) {
+        return;
+      }
+
+      button.addEventListener('click', async () => {
+        const observationId = Number(controls.dataset.observationId || 0);
+        if (!observationId || !options.processingStartUrl) {
+          statusElement.textContent = 'Observation or processing API unavailable';
+          return;
+        }
+
+        button.disabled = true;
+        button.textContent = 'Starting pipeline...';
+        statusElement.textContent = 'Queuing';
+
+        const form = new FormData();
+        form.append('observation_id', String(observationId));
+        const backgroundInput = controls.querySelector('.astro-processing-background');
+        const denoiseInput = controls.querySelector('.astro-processing-denoise');
+        form.append(
+          'background_extraction',
+          backgroundInput instanceof HTMLInputElement && backgroundInput.checked ? '1' : '0'
+        );
+        form.append(
+          'denoise',
+          denoiseInput instanceof HTMLInputElement && denoiseInput.checked ? '1' : '0'
+        );
+        const token = csrfTokenName();
+        if (token) {
+          form.append(token, '1');
+        }
+
+        try {
+          const response = await fetch(options.processingStartUrl, {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+            body: form,
+          });
+          const result = await response.json();
+          if (!response.ok || !result.success) {
+            throw new Error(result.message || 'Could not start processing');
+          }
+          button.textContent = 'Processing...';
+          pollProcessingJob(observationId, statusElement, button);
+        } catch (error) {
+          statusElement.textContent = error.message;
+          button.disabled = false;
+          button.textContent = 'Generate improved image';
+        }
+      });
+
+      const observationId = Number(controls.dataset.observationId || 0);
+      if (observationId) {
+        restoreProcessingStatus(observationId, statusElement, button);
+      }
+    });
+  };
+
+  const installFlatDetailView = () => {
+    const detailBox = document.querySelector('#phocagallery.pg-detail-item-box');
+    const detailImage = document.querySelector('img.pg-detail-image');
+    if (!detailBox || !detailImage) {
+      return;
+    }
+    if (document.querySelector('.astro-detail-view-toolbar')) {
+      return;
+    }
+
+    document.body.classList.add('astro-detail-view');
+
+    const toolbar = document.createElement('nav');
+    toolbar.className = 'astro-detail-view-toolbar';
+    toolbar.setAttribute('aria-label', 'Observation detail navigation');
+
+    const back = document.createElement('a');
+    back.className = 'astro-detail-view-button';
+    back.textContent = 'All Observations';
+    back.href = `/index.php?option=com_phocagallery&view=categories&tmpl=component&astroapi_flat=1&Itemid=290`;
+
+    const fit = document.createElement('button');
+    fit.type = 'button';
+    fit.className = 'astro-detail-view-button';
+    fit.textContent = 'Fit';
+    fit.setAttribute('aria-pressed', 'true');
+    document.body.classList.add('astro-detail-fit');
+    fit.addEventListener('click', () => {
+      const isFit = document.body.classList.toggle('astro-detail-fit');
+      document.body.classList.toggle('astro-detail-large', !isFit);
+      fit.textContent = isFit ? 'Fit' : 'Large';
+      fit.setAttribute('aria-pressed', isFit ? 'true' : 'false');
+    });
+
+    toolbar.append(back, fit);
+
+    const currentUrl = new URL(window.location.href);
+    const flatDetail = currentUrl.searchParams.get('astroapi_flat_detail') === '1';
+    if (flatDetail) {
+      const prev = document.createElement('button');
+      prev.type = 'button';
+      prev.className = 'astro-detail-view-button';
+      prev.textContent = 'Previous';
+
+      const next = document.createElement('button');
+      next.type = 'button';
+      next.className = 'astro-detail-view-button';
+      next.textContent = 'Next';
+
+      const navigate = async (direction) => {
+        if (!options.flatUrl) {
+          return;
+        }
+        const ordering = currentUrl.searchParams.get('ordering') || 'ordering_asc';
+        let limit = Math.max(1, Math.min(100, Number(currentUrl.searchParams.get('limit') || 20)));
+        let limitstart = Math.max(0, Number(currentUrl.searchParams.get('limitstart') || 0));
+        const flatIndexParam = currentUrl.searchParams.get('flat_index');
+        let flatIndex = flatIndexParam !== null ? Number(flatIndexParam) : null;
+        const idMatch = (currentUrl.searchParams.get('id') || '').match(/^(\d+)(?::|$)/);
+        const currentId = idMatch ? Number(idMatch[1]) : 0;
+        if (!currentId) {
+          return;
+        }
+
+        const fetchPage = async (start) => {
+          const apiUrl = new URL(options.flatUrl, window.location.origin);
+          apiUrl.searchParams.set('limit', String(limit));
+          apiUrl.searchParams.set('limitstart', String(start));
+          apiUrl.searchParams.set('ordering', ordering);
+          apiUrl.searchParams.set('Itemid', '290');
+          const response = await fetch(apiUrl, {
+            credentials: 'same-origin',
+            cache: 'no-store',
+          });
+          const result = await response.json();
+          if (!response.ok || !result.success) {
+            return null;
+          }
+          return result;
+        };
+
+        if (flatIndex === null) {
+          let searchStart = 0;
+          let searchPage = null;
+          do {
+            searchPage = await fetchPage(searchStart);
+            if (!searchPage) {
+              break;
+            }
+            const foundIndex = searchPage.items.findIndex((item) => item.id === currentId);
+            if (foundIndex >= 0) {
+              flatIndex = searchStart + foundIndex;
+              break;
+            }
+            searchStart += limit;
+          } while (searchPage.items.length > 0 && searchStart < searchPage.total);
+        }
+        if (flatIndex === null) {
+          return;
+        }
+
+        const targetIndex = flatIndex + direction;
+        if (targetIndex < 0) {
+          return;
+        }
+        const targetStart = Math.floor(targetIndex / limit) * limit;
+        const targetPage = await fetchPage(targetStart);
+        if (!targetPage || targetIndex >= targetPage.total) {
+          return;
+        }
+        const target = targetPage.items[targetIndex - targetStart];
+
+        if (target?.detailUrl) {
+          const targetUrl = new URL(target.detailUrl, window.location.origin);
+          targetUrl.searchParams.set('flat_index', String(targetIndex));
+          window.location.assign(targetUrl.pathname + targetUrl.search + targetUrl.hash);
+        }
+      };
+
+      prev.addEventListener('click', () => navigate(-1));
+      next.addEventListener('click', () => navigate(1));
+      toolbar.append(prev, next);
+    }
+
+    toolbar.append(back);
+    document.body.appendChild(toolbar);
+  };
+
   const categoryIdFromUrl = (value) => {
     try {
       const url = new URL(value, window.location.href);
@@ -79,6 +452,119 @@
     }
 
     return null;
+  };
+
+  const renderFlatGallery = async () => {
+    if (!options.flatUrl || !new URL(window.location.href).searchParams.has('astroapi_flat')) {
+      return;
+    }
+
+    const gallery = document.querySelector('#phocagallery');
+    if (!gallery) {
+      return;
+    }
+    if (gallery.dataset.astroapiFlat === 'loading' || gallery.dataset.astroapiFlat === 'ready') {
+      return;
+    }
+    gallery.dataset.astroapiFlat = 'loading';
+
+    const currentUrl = new URL(window.location.href);
+    const limit = Math.max(1, Math.min(100, Number(currentUrl.searchParams.get('limit') || 20)));
+    const limitstart = Math.max(0, Number(currentUrl.searchParams.get('limitstart') || 0));
+    const ordering = currentUrl.searchParams.get('ordering') || 'ordering_asc';
+
+    const apiUrl = new URL(options.flatUrl, window.location.origin);
+    apiUrl.searchParams.set('limit', String(limit));
+    apiUrl.searchParams.set('limitstart', String(limitstart));
+    apiUrl.searchParams.set('ordering', ordering);
+    apiUrl.searchParams.set('Itemid', '290');
+
+    try {
+      const response = await fetch(apiUrl, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || 'Could not load observations');
+      }
+
+      gallery.innerHTML = `
+        <a class="astro-phoca-home" href="${options.homeUrl || '/'}">← ${options.homeLabel || 'Back to Intranet'}</a>
+        <section class="astro-flat-gallery-controls" aria-label="Gallery controls">
+          <label>Ordering
+            <select id="astro-flat-ordering" class="form-select">
+              <option value="ordering_asc">Ordering Ascending</option>
+              <option value="ordering_desc">Ordering Descending</option>
+              <option value="title_asc">Title Ascending</option>
+              <option value="title_desc">Title Descending</option>
+              <option value="date_desc">Date Descending</option>
+              <option value="date_asc">Date Ascending</option>
+              <option value="id_desc">Newest Added</option>
+              <option value="id_asc">Oldest Added</option>
+            </select>
+          </label>
+          <label>Display Num
+            <select id="astro-flat-limit" class="form-select">
+              ${[10, 20, 50, 100].map((value) => `<option value="${value}">${value}</option>`).join('')}
+            </select>
+          </label>
+        </section>
+        <section class="astro-flat-gallery-grid">
+          ${result.items.map((item) => `
+            <article class="astro-flat-gallery-item">
+              <a href="${item.detailUrl}" title="${item.title.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}">
+                <img src="${item.imageUrl}" alt="${item.title.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}" loading="lazy">
+              </a>
+              <div class="astro-flat-gallery-title">${item.title}</div>
+            </article>
+          `).join('')}
+        </section>
+        <nav class="astro-flat-gallery-pagination" aria-label="Pagination"></nav>
+      `;
+
+      const orderingSelect = gallery.querySelector('#astro-flat-ordering');
+      orderingSelect.value = ordering;
+      orderingSelect.addEventListener('change', () => {
+        const url = new URL(window.location.href);
+        url.searchParams.set('ordering', orderingSelect.value);
+        url.searchParams.set('limitstart', '0');
+        window.location.assign(url.pathname + url.search + url.hash);
+      });
+
+      const limitSelect = gallery.querySelector('#astro-flat-limit');
+      limitSelect.value = String(limit);
+      limitSelect.addEventListener('change', () => {
+        const url = new URL(window.location.href);
+        url.searchParams.set('limit', limitSelect.value);
+        url.searchParams.set('limitstart', '0');
+        window.location.assign(url.pathname + url.search + url.hash);
+      });
+
+      const pagination = gallery.querySelector('.astro-flat-gallery-pagination');
+      const totalPages = Math.ceil(result.total / result.limit);
+      const currentPage = Math.floor(result.limitstart / result.limit);
+      for (let page = 0; page < totalPages; page++) {
+        const link = document.createElement('a');
+        link.textContent = String(page + 1);
+        link.href = (() => {
+          const url = new URL(window.location.href);
+          url.searchParams.set('limitstart', String(page * result.limit));
+          return url.pathname + url.search + url.hash;
+        })();
+        if (page === currentPage) {
+          link.className = 'active';
+          link.setAttribute('aria-current', 'page');
+        }
+        pagination.appendChild(link);
+      }
+
+      gallery.dataset.astroapiFlat = 'ready';
+    } catch (error) {
+      gallery.innerHTML = `<div class="astro-flat-gallery-error">${error.message}</div>`;
+      gallery.dataset.astroapiFlat = 'error';
+    }
   };
 
   const decorateGallery = () => {
@@ -133,6 +619,9 @@
         if (select.value) {
           url.pathname += '/category';
           url.searchParams.set('tagid', select.value);
+          url.searchParams.delete('astroapi_flat');
+        } else {
+          url.searchParams.set('astroapi_flat', '1');
         }
         if (new URL(window.location.href).searchParams.get('tmpl') === 'component') {
           url.searchParams.set('tmpl', 'component');
@@ -358,6 +847,7 @@
 
     addButton(topBar, -1, 'Rotate 90 degrees left');
     addButton(topBar, 1, 'Rotate 90 degrees right');
+    installCompareControl();
 
     const captionButton = document.createElement('button');
     captionButton.type = 'button';
@@ -382,18 +872,31 @@
     });
   };
 
-  const observer = new MutationObserver(() => {
-    preserveFullscreenNavigation();
-    decorateGallery();
-    installControls();
-    updateCaptionToggleButton();
-    document.querySelectorAll('form.astro-set-main-form').forEach((form) => prepareSetMainForm(form));
-  });
+  const detailImage = document.querySelector('img.pg-detail-image');
+  const explicitDetailView =
+    new URL(window.location.href).searchParams.get('view') === 'detail';
+  const flatView =
+    new URL(window.location.href).searchParams.has('astroapi_flat');
+  const detailOrFlat = Boolean(detailImage) || explicitDetailView || flatView;
 
-  observer.observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-  });
+  if (detailOrFlat) {
+    const observer = new MutationObserver(() => {
+      preserveFullscreenNavigation();
+      decorateGallery();
+      renderFlatGallery();
+      installCompareControl();
+      installProcessingControls();
+      installFlatDetailView();
+      installControls();
+      updateCaptionToggleButton();
+      document.querySelectorAll('form.astro-set-main-form').forEach((form) => prepareSetMainForm(form));
+    });
+
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+    });
+  }
 
   document.addEventListener('click', (event) => {
     if (event.target.closest('.astro-observation-video')) {
@@ -482,7 +985,11 @@
   window.addEventListener('resize', refitActiveImage);
   preserveFullscreenNavigation();
   decorateGallery();
+  renderFlatGallery();
+  installFlatDetailView();
   document.querySelectorAll('form.astro-set-main-form').forEach((form) => prepareSetMainForm(form));
-  updateImportStatus();
-  window.setInterval(updateImportStatus, 5000);
+  if (detailOrFlat) {
+    updateImportStatus();
+    window.setInterval(updateImportStatus, 5000);
+  }
 })();

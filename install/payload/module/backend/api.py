@@ -5,7 +5,7 @@ from pathlib import Path
 import json
 from datetime import datetime, timezone
 import pymysql
-from config import database_config, inbox_path
+from config import database_config, inbox_path, path_is_file
 
 app = FastAPI()
 
@@ -37,10 +37,35 @@ def ensure_upload_column(conn):
     conn.commit()
 
 
+def ensure_processing_table(conn):
+    with conn.cursor() as cur:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS astroapi_processing_jobs (
+                id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+                observation_id INT UNSIGNED NOT NULL,
+                status VARCHAR(20) NOT NULL DEFAULT 'queued',
+                stage VARCHAR(80) NULL,
+                progress TINYINT UNSIGNED NOT NULL DEFAULT 0,
+                settings_json JSON NULL,
+                output_json JSON NULL,
+                error_text TEXT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                started_at DATETIME NULL,
+                finished_at DATETIME NULL,
+                PRIMARY KEY (id),
+                KEY observation_id (observation_id),
+                CONSTRAINT fk_processing_observation
+                    FOREIGN KEY (observation_id) REFERENCES observations(id)
+                    ON DELETE CASCADE
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """)
+    conn.commit()
+
+
 def protected_inbox_directories(inbox: Path) -> set[Path]:
     status_directory = inbox / ".status"
     manifest = status_directory / "phoca_categories.json"
-    if not manifest.is_file():
+    if not path_is_file(manifest):
         raise RuntimeError("Phoca category manifest is missing")
 
     with manifest.open(encoding="utf-8") as source:
@@ -109,6 +134,7 @@ def startup():
     conn = get_conn()
     try:
         ensure_upload_column(conn)
+        ensure_processing_table(conn)
     finally:
         conn.close()
 
@@ -127,7 +153,7 @@ def import_status():
         "files": 0,
         "updated_at": None,
     }
-    if status_file.is_file():
+    if path_is_file(status_file):
         try:
             with status_file.open(encoding="utf-8") as source:
                 watcher = json.load(source)
@@ -246,7 +272,7 @@ async def confirm_phoca_upload(obs_id: int, request: Request):
                     status_code=400,
                     detail="Invalid Joomla archive path",
                 ) from error
-            if not archive.is_file():
+            if not path_is_file(archive):
                 raise HTTPException(
                     status_code=409,
                     detail="Joomla archive copy is missing",
@@ -266,7 +292,7 @@ async def confirm_phoca_upload(obs_id: int, request: Request):
             )
 
         for path in paths:
-            if path.is_file() or path.is_symlink():
+            if path_is_file(path) or path.is_symlink():
                 path.unlink()
 
         removed_directories = remove_empty_source_directories(inbox, paths)
@@ -372,7 +398,7 @@ def observation_file(obs_id: int, file_id: int):
     finally:
         conn.close()
 
-    if not row or not Path(row["file_path"]).is_file():
+    if not row or not path_is_file(Path(row["file_path"])):
         raise HTTPException(status_code=404, detail="Observation file not found")
 
     return FileResponse(
@@ -427,7 +453,7 @@ def stack(obs_id: int):
         Path(row["file_path"])
         for row in rows
         if Path(row["file_path"]).suffix.lower() in displayable_extensions
-        and Path(row["file_path"]).is_file()
+        and path_is_file(Path(row["file_path"]))
     ]
 
     if not candidates:
@@ -436,6 +462,168 @@ def stack(obs_id: int):
     largest = max(candidates, key=lambda path: path.stat().st_size)
 
     return FileResponse(largest)
+
+
+@app.post("/processing/{obs_id}/start")
+async def start_processing(obs_id: int, request: Request):
+    if request.client is None or request.client.host not in {"127.0.0.1", "::1"}:
+        raise HTTPException(status_code=403, detail="Local processing API required")
+
+    try:
+        settings = await request.json()
+    except json.JSONDecodeError:
+        settings = {}
+    if not isinstance(settings, dict):
+        settings = {}
+
+    normalized = {
+        "background_extraction": bool(settings.get("background_extraction", False)),
+        "denoise": bool(settings.get("denoise", False)),
+    }
+
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM observations WHERE id=%s", (obs_id,))
+            if cur.fetchone() is None:
+                raise HTTPException(status_code=404, detail="Observation not found")
+            cur.execute(
+                "SELECT id FROM astroapi_processing_jobs "
+                "WHERE observation_id=%s AND status IN ('queued','running') "
+                "ORDER BY id DESC LIMIT 1",
+                (obs_id,),
+            )
+            if cur.fetchone() is not None:
+                raise HTTPException(status_code=409, detail="Processing job already active")
+            cur.execute(
+                "INSERT INTO astroapi_processing_jobs "
+                "(observation_id, status, settings_json) "
+                "VALUES (%s, 'queued', %s)",
+                (obs_id, json.dumps(normalized)),
+            )
+            job_id = cur.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+
+    return {
+        "success": True,
+        "job_id": job_id,
+        "observation_id": obs_id,
+        "settings": normalized,
+    }
+
+
+def active_processing_subprocess(job_id: int, observation_id: int) -> bool:
+    work_marker = f"/srv/astrodata/processing/{observation_id}/{job_id}"
+    try:
+        proc_entries = Path("/proc").iterdir()
+        for proc_entry in proc_entries:
+            if not proc_entry.name.isdigit():
+                continue
+            try:
+                cmdline = (proc_entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode(
+                    "utf-8",
+                    "replace",
+                )
+            except (OSError, UnicodeDecodeError):
+                continue
+            if "graxpert" in cmdline.lower() and work_marker in cmdline:
+                return True
+    except OSError:
+        return False
+    return False
+
+
+@app.get("/processing/{obs_id}")
+def processing_status(obs_id: int):
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, observation_id, status, stage, progress, "
+                "settings_json, output_json, error_text, created_at, started_at, finished_at "
+                "FROM astroapi_processing_jobs "
+                "WHERE observation_id=%s ORDER BY id DESC LIMIT 1",
+                (obs_id,),
+            )
+            row = cur.fetchone()
+    finally:
+        conn.close()
+
+    if not row:
+        return {"active": False, "job": None}
+
+    elapsed_seconds = 0
+    if row["status"] == "running" and row["started_at"] is not None:
+        try:
+            started_at = row["started_at"]
+            if isinstance(started_at, str):
+                started_at = datetime.fromisoformat(started_at)
+            elapsed_seconds = max(
+                0,
+                int((datetime.now(timezone.utc).replace(tzinfo=None) - started_at).total_seconds()),
+            )
+        except (TypeError, ValueError, OverflowError):
+            elapsed_seconds = 0
+
+    for key in ("settings_json", "output_json"):
+        if isinstance(row.get(key), str):
+            try:
+                row[key] = json.loads(row[key])
+            except json.JSONDecodeError:
+                row[key] = None
+
+    queue_position = 0
+    running_job = None
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            if row["status"] == "queued":
+                cur.execute(
+                    "SELECT COUNT(*) AS ahead "
+                    "FROM astroapi_processing_jobs "
+                    "WHERE status IN ('queued','running') "
+                    "AND id < %s",
+                    (row["id"],),
+                )
+                queue_position = int(cur.fetchone()["ahead"])
+                cur.execute(
+                    "SELECT observation_id, stage, progress, started_at "
+                    "FROM astroapi_processing_jobs "
+                    "WHERE status='running' ORDER BY id ASC LIMIT 1"
+                )
+                running_job = cur.fetchone()
+    finally:
+        conn.close()
+
+    return {
+        "active": row["status"] in {"queued", "running"},
+        "queue_position": queue_position,
+        "running_job": running_job,
+        "elapsed_seconds": elapsed_seconds,
+        "active_process": active_processing_subprocess(
+            int(row["id"]),
+            int(row["observation_id"]),
+        ) if row["status"] == "running" else False,
+        "job": row,
+    }
+
+
+@app.get("/processing")
+def processing_jobs():
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, observation_id, status, stage, progress, "
+                "error_text, created_at, started_at, finished_at "
+                "FROM astroapi_processing_jobs ORDER BY id DESC LIMIT 100"
+            )
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+    return {"jobs": rows}
 
 
 @app.get("/targets")

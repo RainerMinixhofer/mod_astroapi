@@ -170,6 +170,87 @@ form:has(.form-select) .form-select option {
   width: auto;
 }
 
+.astro-flat-gallery-controls {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 0 0 18px;
+}
+
+.astro-flat-gallery-controls label {
+  align-items: center;
+  color: #fff;
+  display: flex;
+  font-weight: 600;
+  gap: 8px;
+}
+
+.astro-flat-gallery-controls select {
+  min-width: 180px;
+  width: auto;
+}
+
+.astro-flat-gallery-grid {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+}
+
+.astro-flat-gallery-item {
+  background: #080808;
+  border: 1px solid #4a4a4a;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.astro-flat-gallery-item a {
+  display: block;
+  height: 180px;
+  overflow: hidden;
+}
+
+.astro-flat-gallery-item img {
+  height: 100%;
+  object-fit: cover;
+  width: 100%;
+}
+
+.astro-flat-gallery-title {
+  color: #fff;
+  font-size: 0.95rem;
+  font-weight: 600;
+  padding: 8px 10px 10px;
+  text-align: center;
+}
+
+.astro-flat-gallery-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin: 20px 0;
+}
+
+.astro-flat-gallery-pagination a {
+  background: #18233a;
+  border-radius: 4px;
+  color: #fff;
+  min-width: 36px;
+  padding: 8px 10px;
+  text-align: center;
+  text-decoration: none;
+}
+
+.astro-flat-gallery-pagination a.active {
+  background: #2563eb;
+}
+
+.astro-flat-gallery-error {
+  color: #fff;
+  padding: 20px;
+}
+
 .astro-import-status[data-phase="idle"] .astro-import-status__dot {
   background: #4ade80;
 }
@@ -215,6 +296,139 @@ form:has(.form-select) .form-select option {
 
 .pswp__caption__center p {
   margin: 0 0 8px;
+}
+
+.astro-processing-controls {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.pg-item-box .astro-processing-controls {
+  display: none !important;
+}
+
+.astro-processing-controls label {
+  align-items: center;
+  color: #e2e8f0;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.astro-process-button {
+  background: #2563eb;
+  border: 1px solid #60a5fa;
+  border-radius: 5px;
+  color: #fff;
+  cursor: pointer;
+  font-weight: 700;
+  padding: 8px 12px;
+}
+
+.astro-process-button:disabled {
+  cursor: wait;
+  opacity: 0.72;
+}
+
+.astro-process-status {
+  color: #e2e8f0;
+  min-height: 20px;
+}
+
+.pswp__button--astro-compare {
+  background: rgba(37, 99, 235, 0.72);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 44px;
+  min-width: 116px;
+  padding: 0 10px;
+  touch-action: none;
+}
+
+.pswp__button--astro-compare.is-pressed {
+  background: rgba(220, 38, 38, 0.82);
+}
+
+.astro-compare-button {
+  background: #2563eb;
+  border: 1px solid #60a5fa;
+  border-radius: 5px;
+  color: #fff;
+  cursor: pointer;
+  font-weight: 700;
+  padding: 8px 12px;
+  touch-action: none;
+}
+
+.astro-compare-button.is-pressed {
+  background: #dc2626;
+}
+
+body.astro-detail-view {
+  overflow: auto;
+}
+
+.astro-detail-view #phocagallery.pg-detail-item-box {
+  min-height: 100vh;
+  width: 100%;
+}
+
+body.astro-detail-fit .pg-detail-item-image-box {
+  align-items: center;
+  display: flex;
+  justify-content: center;
+  min-height: min(72vh, 820px);
+  padding: 64px 16px 16px;
+}
+
+body.astro-detail-fit .pg-detail-item-image-box .pg-detail-image {
+  height: auto !important;
+  max-height: calc(100vh - 150px) !important;
+  max-width: calc(100vw - 32px) !important;
+  object-fit: contain;
+  width: auto !important;
+}
+
+body.astro-detail-large .pg-detail-item-image-box .pg-detail-image {
+  height: auto !important;
+  max-width: none !important;
+  width: auto !important;
+}
+
+.astro-detail-view-toolbar {
+  align-items: center;
+  background: rgba(8, 8, 8, 0.92);
+  border-radius: 6px;
+  display: flex;
+  gap: 8px;
+  padding: 8px;
+  position: fixed;
+  right: 16px;
+  top: 16px;
+  z-index: 100000;
+}
+
+.astro-detail-view-button {
+  background: #18233a;
+  border: 1px solid #4b5563;
+  border-radius: 4px;
+  color: #fff;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 28px;
+  min-height: 30px;
+  padding: 0 10px;
+  text-decoration: none;
+}
+
+.astro-detail-view-button:hover,
+.astro-detail-view-button:focus {
+  background: #2563eb;
+  color: #fff;
 }
 
 .pswp__caption__center p:last-child,

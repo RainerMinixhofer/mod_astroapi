@@ -53,7 +53,8 @@ $plugin->setApplication($application);
 $plugin->setDatabase($database);
 
 try {
-    $result = $plugin->sync();
+    $includeUploaded = in_array('--reclassify', $_SERVER['argv'] ?? [], true);
+    $result = $plugin->sync($includeUploaded);
     printf(
         "AstroAPI Phoca sync completed: %d created, %d updated, %d skipped.\n",
         $result['created'],

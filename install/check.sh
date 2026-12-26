@@ -13,6 +13,9 @@ required=(
     "$SCRIPT_DIR/payload/module/backend/api.py"
     "$SCRIPT_DIR/payload/module/backend/import_fits.py"
     "$SCRIPT_DIR/payload/module/backend/inbox_watchdog.py"
+    "$SCRIPT_DIR/payload/module/backend/processing_worker.py"
+    "$SCRIPT_DIR/payload/module/backend/requirements-python314.lock"
+    "$SCRIPT_DIR/systemd/astroapi-processing.service.template"
     "$SCRIPT_DIR/payload/module/categories.md"
     "$SCRIPT_DIR/payload/plugin/astroapi_phoca_sync.xml"
     "$SCRIPT_DIR/payload/plugin/src/Extension/AstroapiPhocaSync.php"
@@ -29,9 +32,10 @@ bash -n "$SCRIPT_DIR/install.sh"
 php -l "$SCRIPT_DIR/payload/module/tools/create_astroapi_inbox_tree.php"
 php -l "$SCRIPT_DIR/payload/module/tools/install_phoca_categories.php"
 php -l "$SCRIPT_DIR/payload/plugin/src/Extension/AstroapiPhocaSync.php"
-python3 -m py_compile \
+"${PYTHON_BIN:-python3.14}" -m py_compile \
     "$SCRIPT_DIR/payload/module/backend/api.py" \
     "$SCRIPT_DIR/payload/module/backend/import_fits.py" \
-    "$SCRIPT_DIR/payload/module/backend/inbox_watchdog.py"
+    "$SCRIPT_DIR/payload/module/backend/inbox_watchdog.py" \
+    "$SCRIPT_DIR/payload/module/backend/processing_worker.py"
 
 echo "Install package checks passed."
